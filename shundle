@@ -54,10 +54,19 @@ _shundle__options="$(awk '/bundle\/shundle/,0 {
         }
         next
     }
-    if ($0 ~ "^.*=[^;&]*" && $1 !~ "^#" && $1 !~ "^[ \t]*alias[ \t]*") print
+    #everything else after the source line runs anyway when the shell reaches
+    #it, so evaluating it here would run it twice (PATH="${PATH}:..." doubles).
+    #An option is a bare assignment to Bundle/Plugin, to SHUNDLE_*, or to a
+    #name led by a word of the current bundle (aliazator: ALIAZATOR_*,
+    #todo-rememberator: REMEMBERATOR_*)
+    if (!match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) next
+    name = substr($0, 1, RLENGTH - 1); sub(/^[ \t]*(export[ \t]+)?/, "", name)
+    if (name ~ /^([bB][uU][nN][dD][lL][eE]|[pP][lL][uU][gG][iI][nN])$/ || name ~ /^SHUNDLE_/) { print; next }
+    n = split(toupper(cur), w, /[^A-Z0-9]+/)
+    for (i = 1; i <= n; i++) if (w[i] != "" && index(name, w[i] "_") == 1) { print; next }
 }' "${SHUNDLE_RC}")"
 for _shundle__bundle in $(printf "%s" "${_shundle__options}"|\
-awk '{if($0~"([bB][uU][nN][dD][lL][eE]|[pP][lL][uU][gG][iI][nN])="){sub(/([bB][uU][nN][dD][lL][eE]|[pP][lL][uU][gG][iI][nN])=/,"");gsub(/'\''/,"");gsub(/'\"'/,"");print $1}}'); do #'
+awk '{if(sub(/^[ \t]*(export[ \t]+)?([bB][uU][nN][dD][lL][eE]|[pP][lL][uU][gG][iI][nN])=/,"")){gsub(/'\''/,"");gsub(/'\"'/,"");print $1}}'); do #'
     _shundle__bundle_raw="${_shundle__bundle##*/}"    #basename
     _shundle__bundle_raw="${_shundle__bundle_raw%:*}" #remove revision, version
     SHUNDLE_PLUGINS="${SHUNDLE_PLUGINS}${_shundle__bundle_raw%.*}," #remove .git extension
