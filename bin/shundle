@@ -96,11 +96,30 @@ _shundle_aux_loaded()
     fi
 }
 
+_shundle_rc_lines()
+{   #the rc file without its PostInstall values, for whoever reads the other
+    #lines. A value may run over several of them, and what is inside is a
+    #command: a 'Bundle=' or an 'Expose=' in there belongs to that command and
+    #declares nothing
+    awk '
+        skip != "" { if (sub(skip "[ \t]*(#.*)?$", "", $0)) skip = ""; next }
+        /^[ \t]*#/ { print; next }
+        /[pP]ost[iI]nstall=/ {
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v); q = substr(v, 1, 1)
+            if (q == "\047" || q == "\"") {
+                v = substr(v, 2)
+                if (!sub(q "[ \t]*(#.*)?$", "", v)) skip = q
+            }
+            next
+        }
+        { print }' "${SHUNDLE_RC}"
+}
+
 _shundle_aux_options()
 {
     [ -z "${SHUNDLE_OPTIONS}" ] || return 0
     [ -z "${SHUNDLE_RC}" ]      && return 1
-    _shundle_aux_options__subset="$(awk '/bundle\/shundle/,0 {if($0~"^.*=[^;&]*" && $1!~"^#") print}' "${SHUNDLE_RC}")"
+    _shundle_aux_options__subset="$(_shundle_rc_lines | awk '/bundle\/shundle/,0 {if($0~"^.*=[^;&]*" && $1!~"^#") print}')"
     for _shundle_aux_options__bundle in $(printf "%s" "${_shundle_aux_options__subset}"|\
     awk '{if(sub(/^[ \t]*(export[ \t]+)?([bB][uU][nN][dD][lL][eE]|[pP][lL][uU][gG][iI][nN])=/,"")){gsub(/'\''/,"");gsub(/'\"'/,"");print $1}}'); do #'
         SHUNDLE_OPTIONS="${SHUNDLE_OPTIONS}${_shundle_aux_options__bundle},"
@@ -149,12 +168,13 @@ _shundle_install_name()
 
 _shundle_expose_spec()
 {   #the Expose lines that follow this Bundle in the rc file, one per line.
+    #A bundle may carry as many of them as it needs, the same as PostInstall.
     #Unlike PostInstall these are single line values: a list has nothing to
-    #continue, and a bundle may carry as many of them as it needs
+    #continue
     [ -z "${1}" ] && return 0
     [ -r "${SHUNDLE_RC}" ] || return 0
 
-    awk -v want="${1}" '
+    _shundle_rc_lines | awk -v want="${1}" '
         /^[ \t]*#/ { next }
         /([bB]undle|[pP]lugin)=/ {
             cur = $0; sub(/^[^=]*=/, "", cur); gsub(/["\047]/, "", cur)
@@ -168,7 +188,7 @@ _shundle_expose_spec()
                 v = substr(v, 2); sub(q "[ \t]*(#.*)?$", "", v)
             } else sub(/[ \t]*#.*$/, "", v)
             if (v != "") print v
-        }' "${SHUNDLE_RC}"
+        }'
 }
 
 _shundle_expose_paths()
@@ -573,38 +593,73 @@ _shundle_install()
         _shundle_install_header__init="true"
     }
 
-    _shundle_install_post()
-    {   #the PostInstall line that follows this Bundle in the rc file, run once
-        #the bundle is on disk. It runs on a fresh install and on update, never
-        #when a shell starts: this is for what a plugin needs fetched or built,
-        #not for configuration
-        { [ -z "${1}" ] || [ -z "${2}" ]; } && return 0
-        [ -r "${SHUNDLE_RC}" ] || return 0
-
-        _shundle_install_post__cmd="$(awk -v want="${1}" '
+    _shundle_install_post_cmd()
+    {   #$2 is which one: the nth PostInstall that follows bundle $1 in the rc
+        #file, or nothing when there are not that many. Asked for by number and
+        #not read as a list, because a value may have newlines in it and there
+        #is no character left over to put between two of them
+        awk -v want="${1}" -v nth="${2}" '
+            function done() {
+                open = ""
+                if (cur == want && cmd != "" && ++n == nth) { print cmd; exit }
+            }
+            #a value that does not close on its own line keeps going: a command
+            #long enough to be worth a PostInstall is a command worth wrapping,
+            #and reading only the first line of it truncates it into nonsense.
+            #First of the rules, and for every bundle: what is inside a value is
+            #never a line of the rc file, whatever it looks like
+            open != "" {
+                line = $0; closed = sub(open "[ \t]*(#.*)?$", "", line)
+                if (closed || line !~ /^[ \t]*#/) cmd = cmd "\n" line
+                if (closed) done()
+                next
+            }
             /^[ \t]*#/ { next }
             /([bB]undle|[pP]lugin)=/ {
                 cur = $0; sub(/^[^=]*=/, "", cur); gsub(/["\047]/, "", cur)
                 sub(/[ \t].*$/, "", cur); next
             }
-            #a value that does not close on its own line keeps going: a command
-            #long enough to be worth a PostInstall is a command worth wrapping,
-            #and reading only the first line of it truncates it into nonsense
-            open != "" {
-                cmd = cmd "\n" $0
-                if (sub(open "[ \t]*(#.*)?$", "", cmd)) { print cmd; exit }
-                next
-            }
             /[pP]ost[iI]nstall=/ {
-                if (cur != want) next
                 cmd = $0; sub(/^[^=]*=[ \t]*/, "", cmd)
                 open = substr(cmd, 1, 1)
-                if (open != "\047" && open != "\"") { print cmd; exit }
+                if (open != "\047" && open != "\"") { done(); next }
                 cmd = substr(cmd, 2)
-                if (sub(open "[ \t]*(#.*)?$", "", cmd)) { print cmd; exit }
-                next
-            }' "${SHUNDLE_RC}")"
-        [ -n "${_shundle_install_post__cmd}" ] || return 0
+                if (sub(open "[ \t]*(#.*)?$", "", cmd)) done()
+            }' "${SHUNDLE_RC}"
+    }
+
+    _shundle_install_post()
+    {   #the PostInstall lines that follow this Bundle in the rc file, in that
+        #order, run once the bundle is on disk. They run on a fresh install and
+        #on update, never when a shell starts: this is for what a plugin needs
+        #fetched or built, not for configuration.
+        #
+        #Each is a command of its own, with its own shell and its own answer:
+        #one that fails says so and the next still runs. Two that depend on
+        #each other are one PostInstall with '&&' in it
+        { [ -z "${1}" ] || [ -z "${2}" ]; } && return 0
+        [ -r "${SHUNDLE_RC}" ] || return 0
+
+        _shundle_install_post__n="1"
+        _shundle_install_post__cmd="$(_shundle_install_post_cmd "${1}" 1)"
+        while [ -n "${_shundle_install_post__cmd}" ]; do
+            #the next one is read before this one runs, because whether there is
+            #a next one decides the branch this one hangs from
+            _shundle_install_post__n="$(( _shundle_install_post__n + 1 ))"
+            _shundle_install_post__next="$(_shundle_install_post_cmd "${1}" "${_shundle_install_post__n}")"
+            if [ -n "${_shundle_install_post__next}" ]; then
+                _shundle_install_post_run "${2}" "${_shundle_install_post__cmd}" "${_SH_TEE}"
+            else
+                _shundle_install_post_run "${2}" "${_shundle_install_post__cmd}" \
+                    "${_shundle_install_post__branch}"
+            fi
+            _shundle_install_post__cmd="${_shundle_install_post__next}"
+        done
+        return 0
+    }
+
+    _shundle_install_post_run()
+    {   #$1 the bundle directory, $2 one command, $3 the branch it hangs from
         _shundle_busy "${_shundle_install_aux__name}" "PostInstall..."
 
         #from the plugin's own directory when there is one, so the command can
@@ -612,11 +667,11 @@ _shundle_install()
         #rather than let through: it has to arrive indented under the bundle it
         #belongs to, and a command that says nothing should not be echoed back
         #at you either - the command itself is in the rc file, where you wrote it
-        _shundle_install_post__out="$(
-            ( if [ -d "${2}/${2##*/}" ]; then cd "${2}/${2##*/}" || exit 1
-              else cd "${2}" || exit 1; fi
-              sh -c "${_shundle_install_post__cmd}" ) 2>&1 )"
-        _shundle_install_post__rc="${?}"
+        _shundle_install_post_run__out="$(
+            ( if [ -d "${1}/${1##*/}" ]; then cd "${1}/${1##*/}" || exit 1
+              else cd "${1}" || exit 1; fi
+              sh -c "${2}" ) 2>&1 )"
+        _shundle_install_post_run__rc="${?}"
 
         #a command that ran is a thing that happened, and it brings its bundle
         #into the tree whether or not it had anything to say. Saying nothing is
@@ -624,18 +679,18 @@ _shundle_install()
         #and leaving it out would mean the seconds it took were never
         #accounted for anywhere
         _shundle_tree_flush
-        if [ "${_shundle_install_post__rc}" -eq 0 ]; then
-            printf "    %s PostInstall %bok%b\n" "${_shundle_install_post__branch}" \
+        if [ "${_shundle_install_post_run__rc}" -eq 0 ]; then
+            printf "    %s PostInstall %bok%b\n" "${3}" \
                 "${_BIN_SHUNDLE_ENV_GREEN}" "${_BIN_SHUNDLE_ENV_NORMAL}"
         else
-            printf "    %s PostInstall %bfailed%b\n" "${_shundle_install_post__branch}" \
+            printf "    %s PostInstall %bfailed%b\n" "${3}" \
                 "${_BIN_SHUNDLE_ENV_RED}" "${_BIN_SHUNDLE_ENV_NORMAL}"
         fi
-        [ -n "${_shundle_install_post__out}" ] &&
-            printf "%s\n" "${_shundle_install_post__out}" |
-            while IFS= read -r _shundle_install_post__l; do
+        [ -n "${_shundle_install_post_run__out}" ] &&
+            printf "%s\n" "${_shundle_install_post_run__out}" |
+            while IFS= read -r _shundle_install_post_run__l; do
                 printf "    %s  %b%s%b\n" "${_SH_BAR}" \
-                    "${_BIN_SHUNDLE_ENV_DIM}" "${_shundle_install_post__l}" \
+                    "${_BIN_SHUNDLE_ENV_DIM}" "${_shundle_install_post_run__l}" \
                     "${_BIN_SHUNDLE_ENV_NORMAL}"
             done
         return 0
@@ -723,7 +778,7 @@ _shundle_install()
             _SHUNDLE_TREE_PENDING="  ${_BIN_SHUNDLE_ENV_GREEN}${_SH_DOT}${_BIN_SHUNDLE_ENV_NORMAL} ${_shundle_install_aux__name}"
         fi
 
-        #a PostInstall is the last branch unless this bundle also Exposes
+        #the last PostInstall is the last branch unless this bundle also Exposes
         if [ -n "${_shundle_install__expose}" ]; then
             _shundle_install_post__branch="${_SH_TEE}"
         else
@@ -1227,7 +1282,7 @@ _shundle_list_note()
     #A repository of commands carries no header to read a description out of,
     #and the rc file is where you already said what it is to you
     [ -r "${SHUNDLE_RC}" ] || return 0
-    awk -v want="${1}" '
+    _shundle_rc_lines | awk -v want="${1}" '
     /^[ \t]*#/ { next }
     /([bB]undle|[pP]lugin)=/ {
         v = $0; sub(/^[^=]*=/, "", v); gsub(/["\047]/, "", v)
@@ -1238,7 +1293,7 @@ _shundle_list_note()
         c = substr($0, RSTART + 1)
         gsub(/^[ \t]+|[ \t]+$/, "", c)
         if (c != "") { print c; exit }
-    }' "${SHUNDLE_RC}"
+    }'
 }
 
 _shundle_list()

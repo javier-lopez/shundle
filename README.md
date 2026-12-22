@@ -36,6 +36,8 @@
        #run once, after the bundle is cloned or updated
        Bundle='gh:javier-lopez/shundle-plugins/eternalize'
            PostInstall='wget -qO- https://github.com/junegunn/fzf/releases/download/v0.74.4/fzf-0.74.4-linux_amd64.tar.gz | tar xz -C ~/.local/bin fzf && chmod +x ~/.local/bin/fzf'
+           #as many as needed: they run in order, and one failing does not stop the next
+           PostInstall='~/.local/bin/fzf --version'
 
        #a repository of commands
        Bundle='gh:javier-lopez/learn'

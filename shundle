@@ -24,7 +24,8 @@ fi
 #lines are a command, not a setting. Skipping only the line that carries the
 #keyword is not enough — a quoted value may run over several lines, and the
 #continuations look exactly like options ("tar xz --strip-components=1 ..."),
-#so they would be evaluated on every single shell you open
+#so they would be evaluated on every single shell you open. A bundle may carry
+#several, and every one of them is skipped the same way
 _shundle__options="$(awk '/bundle\/shundle/,0 {
     if (skip != "") { if (sub(skip "[ \t]*(#.*)?$", "", $0)) skip = ""; next }
     #which bundle the lines below belong to. Not for the value, for the name:
